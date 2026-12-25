@@ -263,6 +263,55 @@ describe('Transactions, rollback, net-delta reconciliation & concurrency', () =>
     expect(await getStock(testProductId)).toBe(3);
   });
 
+  test('concurrent edits to the same purchase serialize cleanly and match stock', async () => {
+    const stockBefore = await getStock(testProductId);
+    const [[beforeDetail]] = await db.query(
+      'SELECT Quantity_Purchased FROM Purchase_Details WHERE Purchase_ID = ? AND Product_ID = ?',
+      [purchId, testProductId]
+    );
+    const oldQty = Number(beforeDetail.Quantity_Purchased);
+
+    const [eA, eB] = await Promise.all([
+      request(app)
+        .put(`/api/purchases/${purchId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ Purchase_Date: '2026-12-25', Supplier_ID: 1, items: [{ Product_ID: testProductId, Quantity_Purchased: oldQty + 2, Purchase_Price: 55 }] }),
+      request(app)
+        .put(`/api/purchases/${purchId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ Purchase_Date: '2026-12-25', Supplier_ID: 1, items: [{ Product_ID: testProductId, Quantity_Purchased: oldQty + 4, Purchase_Price: 55 }] }),
+    ]);
+
+    expect([eA.status, eB.status]).toEqual([200, 200]);
+
+    const [[afterDetail]] = await db.query(
+      'SELECT Quantity_Purchased FROM Purchase_Details WHERE Purchase_ID = ? AND Product_ID = ?',
+      [purchId, testProductId]
+    );
+    const expectedDelta = Number(afterDetail.Quantity_Purchased) - oldQty;
+    expect(await getStock(testProductId)).toBe(stockBefore + expectedDelta);
+  });
+
+  test('concurrent purchase (+5) and sale (-3) update stock accurately', async () => {
+    const stockBefore = await getStock(testProductId);
+    const [pRes, sRes] = await Promise.all([
+      request(app)
+        .post('/api/purchases')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ Purchase_Date: '2026-12-25', Supplier_ID: 1, items: [{ Product_ID: testProductId, Quantity_Purchased: 5, Purchase_Price: 50 }] }),
+      request(app)
+        .post('/api/sales')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ Sales_Date: '2026-12-25', Customer_ID: 1, items: [{ Product_ID: testProductId, Quantity_Sold: 3, Selling_Price: 100 }] }),
+    ]);
+    if (pRes.body?.id) createdPurchaseIds.push(pRes.body.id);
+    if (sRes.body?.id) createdSaleIds.push(sRes.body.id);
+
+    expect(pRes.status).toBe(201);
+    expect(sRes.status).toBe(201);
+    expect(await getStock(testProductId)).toBe(stockBefore + 5 - 3);
+  });
+
   test('dashboard endpoint succeeds under strict ONLY_FULL_GROUP_BY', async () => {
     const res = await request(app)
       .get('/api/dashboard')
