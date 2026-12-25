@@ -183,17 +183,27 @@ const update = async (req, res) => {
   const validationError = validatePurchasePayload(req.body);
   if (validationError) return res.status(400).json({ success: false, message: validationError });
 
-  const { Purchase_Date, Supplier_ID, items } = req.body;
+  const { Purchase_Date, Supplier_ID, items, Version } = req.body;
+  if (Version !== undefined && (!Number.isInteger(Number(Version)) || Number(Version) <= 0)) {
+    return res.status(400).json({ success: false, message: 'Version must be a positive integer.' });
+  }
   const sortedItems = [...items].sort((a, b) => Number(a.Product_ID) - Number(b.Product_ID));
 
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
 
-    const [existing] = await conn.query('SELECT Purchase_ID FROM Purchase WHERE Purchase_ID = ? FOR UPDATE', [id]);
+    const [existing] = await conn.query('SELECT Purchase_ID, Version FROM Purchase WHERE Purchase_ID = ? FOR UPDATE', [id]);
     if (existing.length === 0) {
       await conn.rollback();
       return res.status(404).json({ success: false, message: 'Purchase not found.' });
+    }
+    if (Version !== undefined && Number(Version) !== Number(existing[0].Version)) {
+      await conn.rollback();
+      return res.status(409).json({
+        success: false,
+        message: 'This purchase was modified by another user. Please refresh and try again.',
+      });
     }
 
     const [oldDetails] = await conn.query('SELECT * FROM Purchase_Details WHERE Purchase_ID = ?', [id]);
@@ -234,7 +244,7 @@ const update = async (req, res) => {
 
     await conn.query('DELETE FROM Purchase_Details WHERE Purchase_ID = ?', [id]);
     await conn.query(
-      'UPDATE Purchase SET Purchase_Date = ?, Supplier_ID = ? WHERE Purchase_ID = ?',
+      'UPDATE Purchase SET Purchase_Date = ?, Supplier_ID = ?, Version = Version + 1 WHERE Purchase_ID = ?',
       [Purchase_Date, Supplier_ID, id]
     );
 
@@ -246,7 +256,11 @@ const update = async (req, res) => {
     }
 
     await conn.commit();
-    res.json({ success: true, message: 'Purchase updated successfully. Stock adjusted.' });
+    res.json({
+      success: true,
+      message: 'Purchase updated successfully. Stock adjusted.',
+      version: Number(existing[0].Version) + 1,
+    });
   } catch (err) {
     await conn.rollback();
     console.error('Update purchase error:', err);

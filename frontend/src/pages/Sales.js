@@ -159,6 +159,7 @@ const Sales = () => {
       await API.put(`/sales/${editTarget.Sales_ID}`, {
         Sales_Date: editForm.Sales_Date,
         Customer_ID: editForm.Customer_ID,
+        Version: editTarget.Version,
         items: editForm.items.map(i => ({ Product_ID: i.Product_ID, Quantity_Sold: Number(i.Quantity_Sold), Selling_Price: Number(i.Selling_Price) })),
       });
       toast.success('Sale updated. Stock adjusted.');

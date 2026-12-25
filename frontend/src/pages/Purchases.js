@@ -144,6 +144,7 @@ const Purchases = () => {
       await API.put(`/purchases/${editTarget.Purchase_ID}`, {
         Purchase_Date: editForm.Purchase_Date,
         Supplier_ID: editForm.Supplier_ID,
+        Version: editTarget.Version,
         items: editForm.items.map(i => ({ Product_ID: i.Product_ID, Quantity_Purchased: Number(i.Quantity_Purchased), Purchase_Price: Number(i.Purchase_Price) })),
       });
       toast.success('Purchase updated. Stock adjusted.');

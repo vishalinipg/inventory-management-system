@@ -312,6 +312,104 @@ describe('Transactions, rollback, net-delta reconciliation & concurrency', () =>
     expect(await getStock(testProductId)).toBe(stockBefore + 5 - 3);
   });
 
+  test('optimistic concurrency: stale Version returns 409 and prevents lost updates', async () => {
+    const [[pRow]] = await db.query('SELECT Version FROM Purchase WHERE Purchase_ID = ?', [purchId]);
+    const currentVersion = Number(pRow.Version);
+    const stockBefore = await getStock(testProductId);
+
+    // 1. Stale version rejected with 409 and zero DB changes
+    const staleRes = await request(app)
+      .put(`/api/purchases/${purchId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        Purchase_Date: '2026-12-25',
+        Supplier_ID: 1,
+        Version: currentVersion - 1 || 999,
+        items: [{ Product_ID: testProductId, Quantity_Purchased: 50, Purchase_Price: 1 }],
+      });
+    expect(staleRes.status).toBe(409);
+    expect(await getStock(testProductId)).toBe(stockBefore);
+    const [[afterStale]] = await db.query('SELECT Version FROM Purchase WHERE Purchase_ID = ?', [purchId]);
+    expect(Number(afterStale.Version)).toBe(currentVersion);
+
+    // 2. Two concurrent purchase edits with same Version -> exactly one 200 and one 409
+    const [[oldPDetail]] = await db.query(
+      'SELECT Quantity_Purchased FROM Purchase_Details WHERE Purchase_ID = ? AND Product_ID = ?',
+      [purchId, testProductId]
+    );
+    const oldQty = Number(oldPDetail.Quantity_Purchased);
+
+    const [pA, pB] = await Promise.all([
+      request(app)
+        .put(`/api/purchases/${purchId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          Purchase_Date: '2026-12-25',
+          Supplier_ID: 1,
+          Version: currentVersion,
+          items: [{ Product_ID: testProductId, Quantity_Purchased: oldQty + 2, Purchase_Price: 60 }],
+        }),
+      request(app)
+        .put(`/api/purchases/${purchId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          Purchase_Date: '2026-12-25',
+          Supplier_ID: 1,
+          Version: currentVersion,
+          items: [{ Product_ID: testProductId, Quantity_Purchased: oldQty + 5, Purchase_Price: 70 }],
+        }),
+    ]);
+    expect([pA.status, pB.status].sort()).toEqual([200, 409]);
+
+    const [[afterP]] = await db.query('SELECT Version FROM Purchase WHERE Purchase_ID = ?', [purchId]);
+    expect(Number(afterP.Version)).toBe(currentVersion + 1);
+    const [[winPDetail]] = await db.query(
+      'SELECT Quantity_Purchased FROM Purchase_Details WHERE Purchase_ID = ? AND Product_ID = ?',
+      [purchId, testProductId]
+    );
+    expect(await getStock(testProductId)).toBe(stockBefore + (Number(winPDetail.Quantity_Purchased) - oldQty));
+
+    // 3. Two concurrent sales edits with same Version -> exactly one 200 and one 409
+    const [[sRow]] = await db.query('SELECT Version FROM Sales WHERE Sales_ID = ?', [saleId]);
+    const saleVersion = Number(sRow.Version);
+    const [[oldSDetail]] = await db.query(
+      'SELECT Quantity_Sold FROM Sales_Details WHERE Sales_ID = ? AND Product_ID = ?',
+      [saleId, testProductId]
+    );
+    const oldSold = Number(oldSDetail.Quantity_Sold);
+    const stockBeforeSaleConc = await getStock(testProductId);
+
+    const [sA, sB] = await Promise.all([
+      request(app)
+        .put(`/api/sales/${saleId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          Sales_Date: '2026-12-25',
+          Customer_ID: 1,
+          Version: saleVersion,
+          items: [{ Product_ID: testProductId, Quantity_Sold: oldSold - 1, Selling_Price: 110 }],
+        }),
+      request(app)
+        .put(`/api/sales/${saleId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          Sales_Date: '2026-12-25',
+          Customer_ID: 1,
+          Version: saleVersion,
+          items: [{ Product_ID: testProductId, Quantity_Sold: oldSold - 2, Selling_Price: 120 }],
+        }),
+    ]);
+    expect([sA.status, sB.status].sort()).toEqual([200, 409]);
+
+    const [[afterS]] = await db.query('SELECT Version FROM Sales WHERE Sales_ID = ?', [saleId]);
+    expect(Number(afterS.Version)).toBe(saleVersion + 1);
+    const [[winSDetail]] = await db.query(
+      'SELECT Quantity_Sold FROM Sales_Details WHERE Sales_ID = ? AND Product_ID = ?',
+      [saleId, testProductId]
+    );
+    expect(await getStock(testProductId)).toBe(stockBeforeSaleConc + (oldSold - Number(winSDetail.Quantity_Sold)));
+  });
+
   test('dashboard endpoint succeeds under strict ONLY_FULL_GROUP_BY', async () => {
     const res = await request(app)
       .get('/api/dashboard')

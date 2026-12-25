@@ -180,17 +180,27 @@ const update = async (req, res) => {
   const validationError = validateSalePayload(req.body);
   if (validationError) return res.status(400).json({ success: false, message: validationError });
 
-  const { Sales_Date, Customer_ID, items } = req.body;
+  const { Sales_Date, Customer_ID, items, Version } = req.body;
+  if (Version !== undefined && (!Number.isInteger(Number(Version)) || Number(Version) <= 0)) {
+    return res.status(400).json({ success: false, message: 'Version must be a positive integer.' });
+  }
   const sortedItems = [...items].sort((a, b) => Number(a.Product_ID) - Number(b.Product_ID));
 
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
 
-    const [existing] = await conn.query('SELECT Sales_ID FROM Sales WHERE Sales_ID = ? FOR UPDATE', [id]);
+    const [existing] = await conn.query('SELECT Sales_ID, Version FROM Sales WHERE Sales_ID = ? FOR UPDATE', [id]);
     if (existing.length === 0) {
       await conn.rollback();
       return res.status(404).json({ success: false, message: 'Sale not found.' });
+    }
+    if (Version !== undefined && Number(Version) !== Number(existing[0].Version)) {
+      await conn.rollback();
+      return res.status(409).json({
+        success: false,
+        message: 'This sale was modified by another user. Please refresh and try again.',
+      });
     }
 
     const [oldDetails] = await conn.query('SELECT * FROM Sales_Details WHERE Sales_ID = ?', [id]);
@@ -232,7 +242,7 @@ const update = async (req, res) => {
 
     await conn.query('DELETE FROM Sales_Details WHERE Sales_ID = ?', [id]);
     await conn.query(
-      'UPDATE Sales SET Sales_Date = ?, Customer_ID = ? WHERE Sales_ID = ?',
+      'UPDATE Sales SET Sales_Date = ?, Customer_ID = ?, Version = Version + 1 WHERE Sales_ID = ?',
       [Sales_Date, Customer_ID, id]
     );
 
@@ -244,7 +254,11 @@ const update = async (req, res) => {
     }
 
     await conn.commit();
-    res.json({ success: true, message: 'Sale updated successfully. Stock adjusted.' });
+    res.json({
+      success: true,
+      message: 'Sale updated successfully. Stock adjusted.',
+      version: Number(existing[0].Version) + 1,
+    });
   } catch (err) {
     await conn.rollback();
     console.error('Update sale error:', err);
